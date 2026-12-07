@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.6](https://github.com/googleapis/go-spanner-cassandra/compare/v0.7.5...v0.7.6) (2026-12-07)
+
+
+### Bug Fixes
+
+* honor universe domain instead of hardcoding default endpoint ([0ce60b6](https://github.com/googleapis/go-spanner-cassandra/commit/0ce60b67ede117c707887125b180a47a481145a6))
+* honor universe domain instead of hardcoding default endpoint ([7efa8dd](https://github.com/googleapis/go-spanner-cassandra/commit/7efa8ddd018aca2ebb970e4ccad3bb2e40a441dd))
+
 ## [0.7.5](https://github.com/googleapis/go-spanner-cassandra/compare/v0.7.4...v0.7.5) (2026-11-12)
 
 

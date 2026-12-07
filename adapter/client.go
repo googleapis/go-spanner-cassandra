@@ -54,7 +54,7 @@ const (
 	useS2AEnvVar          = "EXPERIMENTAL_GOOGLE_API_USE_S2A"
 	maxDNSNameLength      = 253
 	// current version
-	version = "0.7.5" // x-release-please-version
+	version = "0.7.6" // x-release-please-version
 	// resourcePrefixHeader is the name of the metadata header used to indicate
 	// the resource being operated on.
 	resourcePrefixHeader = "google-cloud-resource-prefix"

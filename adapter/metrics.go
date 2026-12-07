@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	monitoring "cloud.google.com/go/monitoring/apiv3/v2"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/contrib/detectors/gcp"
 	"go.opentelemetry.io/otel/attribute"
@@ -35,6 +36,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
 	"google.golang.org/api/option"
+	"google.golang.org/api/option/internaloption"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -205,17 +207,6 @@ var (
 		return "global"
 	}
 
-	// Overwritten in tests
-	createExporterOptions = func(spannerOpts ...option.ClientOption) []option.ClientOption {
-		defaultMonitoringEndpoint := "monitoring.googleapis.com:443"
-		// overwrite any Endpoint option
-		spannerOpts = append(
-			spannerOpts,
-			option.WithEndpoint(defaultMonitoringEndpoint),
-		)
-		return spannerOpts
-	}
-
 	grpcMetricsToEnable = []string{
 		"grpc.lb.rls.default_target_picks",
 		"grpc.lb.rls.target_picks",
@@ -326,12 +317,44 @@ func newBuiltinMetricsTracerFactory(
 	return tracerFactory, err
 }
 
+// createExporterOptions derives Cloud Monitoring client options from Spanner
+// client options without mutating the caller's slice. It bridges a validated
+// GOOGLE_CLOUD_UNIVERSE_DOMAIN ahead of caller options (so explicit
+// option.WithUniverseDomain wins), clears any inherited Spanner endpoint, and
+// restores templated Cloud Monitoring defaults so endpoints resolve to
+// monitoring.<universe_domain>:443.
+func createExporterOptions(spannerOpts ...option.ClientOption) ([]option.ClientOption, error) {
+	envUD, err := resolveUniverseDomain("")
+	if err != nil {
+		return nil, err
+	}
+
+	exporterOpts := make([]option.ClientOption, 0, len(spannerOpts)+7)
+	if envUD != "" {
+		exporterOpts = append(exporterOpts, option.WithUniverseDomain(envUD))
+	}
+	exporterOpts = append(exporterOpts, spannerOpts...)
+	exporterOpts = append(
+		exporterOpts,
+		option.WithEndpoint(""),
+		internaloption.WithDefaultEndpoint("monitoring.googleapis.com:443"),
+		internaloption.WithDefaultEndpointTemplate("monitoring.UNIVERSE_DOMAIN:443"),
+		internaloption.WithDefaultMTLSEndpoint(defaultMTLSEndpoint("monitoring")),
+		internaloption.WithDefaultAudience("https://monitoring.googleapis.com/"),
+		internaloption.WithDefaultScopes(monitoring.DefaultAuthScopes()...),
+	)
+	return exporterOpts, nil
+}
+
 func builtInMeterProviderOptions(
 	project, compression string,
 	clientAttributes []attribute.KeyValue,
 	opts ...option.ClientOption,
 ) ([]sdkmetric.Option, *monitoringExporter, error) {
-	allOpts := createExporterOptions(opts...)
+	allOpts, err := createExporterOptions(opts...)
+	if err != nil {
+		return nil, nil, err
+	}
 	defaultExporter, err := newMonitoringExporter(
 		context.Background(),
 		project,

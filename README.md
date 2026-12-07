@@ -82,6 +82,8 @@ For Go applications already using the `gocql` library, integrating the Spanner C
       opts := &spanner.Options{
           // Required: Specify the Spanner database URI
           DatabaseUri: "projects/your_gcp_project/instances/your_spanner_instance/databases/your_spanner_database",
+          // Optional: Specify a custom Cloud universe domain (see Options below)
+          // UniverseDomain: "googleapis.com",
           // Optional: Specify TLS certificates for the proxy listener
           ProxyTLSCertFile: "/path/to/cert.pem",
           ProxyTLSKeyFile:  "/path/to/key.pem",
@@ -207,6 +209,14 @@ The following list contains the most frequently used startup options for Spanner
 -proxyTLSKeyFile <ProxyTLSKeyFile>
   * Optional string server key file path for proxy TLS connection.
   * Must be specified together with -proxyTLSCertFile.
+
+-endpoint <SpannerEndpoint>
+  * Optional Spanner service endpoint override.
+  * Default: spanner.<universe_domain>:443 (spanner.googleapis.com:443 in the default universe).
+
+-universe-domain <UniverseDomain>
+  * Optional Cloud universe domain (for example, googleapis.com).
+  * Falls back to GOOGLE_CLOUD_UNIVERSE_DOMAIN and then googleapis.com.
 ```
 
 ## Supported Cassandra Versions

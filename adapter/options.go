@@ -22,8 +22,13 @@ import "google.golang.org/api/option"
 type Options struct {
 	// Spanner database uri to connect to.
 	DatabaseUri string
-	// Optional Spanner service endpoint. Defaults to spanner.googleapis.com:443
+	// Optional Spanner service endpoint. When empty, defaults to
+	// spanner.<universe_domain>:443 (spanner.googleapis.com:443 in the default
+	// universe).
 	SpannerEndpoint string
+	// Optional Cloud universe domain (e.g., "googleapis.com"). When empty, falls
+	// back to GOOGLE_CLOUD_UNIVERSE_DOMAIN and then "googleapis.com".
+	UniverseDomain string
 	// Protocol type (ie: cassandra).
 	Protocol Protocol
 	// Number of channels when dial grpc connection. Defaults to 4.

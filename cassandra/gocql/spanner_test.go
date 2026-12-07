@@ -428,3 +428,56 @@ func TestNewClusterPanicsOnInvalidLogLevel(t *testing.T) {
 		})
 	}
 }
+
+// Not run in parallel because NewCluster mutates global proxyMap and logger state.
+func TestNewCluster_UniverseDomainAndEndpointValidation(t *testing.T) {
+	t.Cleanup(adapter.ResetGrpcFuncs())
+	adapter.MockCreateSessionGrpc()
+
+	testCases := []struct {
+		name            string
+		universeDomain  string
+		spannerEndpoint string
+		expectPanic     bool
+	}{
+		{
+			name:           "valid_universe_domain",
+			universeDomain: "universe.example.com",
+			expectPanic:    false,
+		},
+		{
+			name:           "blank_universe_domain",
+			universeDomain: "   ",
+			expectPanic:    true,
+		},
+		{
+			name:            "blank_spanner_endpoint",
+			spannerEndpoint: "   ",
+			expectPanic:     true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := &Options{
+				DatabaseUri:     "projects/test/instances/test/databases/test",
+				UniverseDomain:  tc.universeDomain,
+				SpannerEndpoint: tc.spannerEndpoint,
+				GoogleApiOpts:   adapter.SkipAuthOpts,
+			}
+
+			callNewCluster := func() {
+				cluster := NewCluster(opts)
+				if cluster != nil {
+					teardownCluster(t, cluster)
+				}
+			}
+
+			if tc.expectPanic {
+				require.Panics(t, callNewCluster, "NewCluster(%s) should panic", tc.name)
+			} else {
+				require.NotPanics(t, callNewCluster, "NewCluster(%s) should not panic", tc.name)
+			}
+		})
+	}
+}

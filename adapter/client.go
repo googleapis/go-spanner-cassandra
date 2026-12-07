@@ -25,8 +25,10 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	vkit "cloud.google.com/go/spanner/adapter/apiv1"
 	"cloud.google.com/go/spanner/adapter/apiv1/adapterpb"
@@ -45,8 +47,11 @@ import (
 )
 
 const (
-	// defaultSpannerEndpoint is the default spanner APIs grpc endpoint.
-	defaultSpannerEndpoint = "spanner.googleapis.com:443"
+	// universeDomainEnvVar is the environment variable for configuring the
+	// Cloud universe domain when not set explicitly via Options or GoogleApiOpts.
+	universeDomainEnvVar = "GOOGLE_CLOUD_UNIVERSE_DOMAIN"
+	// useMTLSEndpointEnvVar controls whether Google API clients use mTLS endpoints.
+	useMTLSEndpointEnvVar = "GOOGLE_API_USE_MTLS_ENDPOINT"
 	// current version
 	version = "0.7.5" // x-release-please-version
 	// resourcePrefixHeader is the name of the metadata header used to indicate
@@ -159,7 +164,7 @@ func generatedGRPCClientOptions() []option.ClientOption {
 	return []option.ClientOption{
 		internaloption.WithDefaultEndpoint("spanner.googleapis.com:443"),
 		internaloption.WithDefaultEndpointTemplate("spanner.UNIVERSE_DOMAIN:443"),
-		internaloption.WithDefaultMTLSEndpoint("spanner.mtls.googleapis.com:443"),
+		internaloption.WithDefaultMTLSEndpoint(defaultMTLSEndpoint("spanner")),
 		internaloption.WithDefaultUniverseDomain("googleapis.com"),
 		internaloption.WithDefaultAudience("https://spanner.googleapis.com/"),
 		internaloption.WithDefaultScopes(vkit.DefaultAuthScopes()...),
@@ -208,6 +213,76 @@ func createSpannerOmniCredentials(caCertFile, clientCertificateFile, clientCerti
 	return option.WithGRPCDialOption(grpc.WithTransportCredentials(creds)), nil
 }
 
+// containsWhitespace reports whether s contains any Unicode whitespace rune.
+func containsWhitespace(s string) bool {
+	return strings.IndexFunc(s, unicode.IsSpace) != -1
+}
+
+// isMTLSEndpointAlways reports whether mTLS endpoints are explicitly forced via
+// GOOGLE_API_USE_MTLS_ENDPOINT="always" (case-insensitive, without trimming).
+func isMTLSEndpointAlways() bool {
+	return strings.ToLower(os.Getenv(useMTLSEndpointEnvVar)) == "always"
+}
+
+// defaultMTLSEndpoint returns the UNIVERSE_DOMAIN-templated mTLS endpoint for a
+// Google Cloud service. Including UNIVERSE_DOMAIN ensures custom universe
+// domains resolve to their own domain instead of *.googleapis.com, while
+// keeping the plain template unless mTLS is explicitly forced preserves
+// plain-TLS routing in googleapis.com on hosts with local client certificates.
+func defaultMTLSEndpoint(service string) string {
+	if isMTLSEndpointAlways() {
+		return fmt.Sprintf("%s.mtls.UNIVERSE_DOMAIN:443", service)
+	}
+	return fmt.Sprintf("%s.UNIVERSE_DOMAIN:443", service)
+}
+
+// normalizeSpannerEndpoint trims outer whitespace from an explicit endpoint and
+// fails closed on blank or internal-whitespace values. An empty input means
+// unset so GAPIC clients resolve spanner.<universe_domain>:443.
+func normalizeSpannerEndpoint(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("SpannerEndpoint must not be blank")
+	}
+	if containsWhitespace(trimmed) {
+		return "", fmt.Errorf("SpannerEndpoint %q must not contain whitespace", raw)
+	}
+	return trimmed, nil
+}
+
+// resolveUniverseDomain resolves the effective universe domain from an explicit
+// option or GOOGLE_CLOUD_UNIVERSE_DOMAIN, trimming outer whitespace and failing
+// closed on blank or internal-whitespace values. An empty return means unset so
+// lower layers default to googleapis.com.
+func resolveUniverseDomain(explicit string) (string, error) {
+	if explicit != "" {
+		trimmed := strings.TrimSpace(explicit)
+		if trimmed == "" {
+			return "", fmt.Errorf("UniverseDomain must not be blank")
+		}
+		if containsWhitespace(trimmed) {
+			return "", fmt.Errorf("UniverseDomain %q must not contain whitespace", explicit)
+		}
+		return trimmed, nil
+	}
+
+	envVal := os.Getenv(universeDomainEnvVar)
+	if envVal == "" {
+		return "", nil
+	}
+	trimmed := strings.TrimSpace(envVal)
+	if trimmed == "" {
+		return "", fmt.Errorf("%s must not be blank", universeDomainEnvVar)
+	}
+	if containsWhitespace(trimmed) {
+		return "", fmt.Errorf("%s %q must not contain whitespace", universeDomainEnvVar, envVal)
+	}
+	return trimmed, nil
+}
+
 // Combines the default options from the generated client, the default options
 // of the hand-written client and the user options to one list of options.
 // Precedence: user provided GoogleApiOpts > clientDefaultOpts >
@@ -215,19 +290,31 @@ func createSpannerOmniCredentials(caCertFile, clientCertificateFile, clientCerti
 func getAllClientOpts(
 	opts Options,
 ) ([]option.ClientOption, error) {
-	if opts.SpannerEndpoint == "" {
-		opts.SpannerEndpoint = defaultSpannerEndpoint
+	endpoint, err := normalizeSpannerEndpoint(opts.SpannerEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	universeDomain, err := resolveUniverseDomain(opts.UniverseDomain)
+	if err != nil {
+		return nil, err
 	}
 
 	generatedDefaultOpts := generatedGRPCClientOptions()
 	clientDefaultOpts := []option.ClientOption{
-		option.WithEndpoint(opts.SpannerEndpoint),
 		option.WithGRPCConnectionPool(opts.NumGrpcChannels),
 		option.WithUserAgent(
 			fmt.Sprintf("go-spanner-cassandra/v%s", version),
 		),
-		option.WithGRPCConnectionPool(opts.NumGrpcChannels),
 		internaloption.AllowNonDefaultServiceAccount(true),
+	}
+	if endpoint != "" {
+		clientDefaultOpts = append(clientDefaultOpts, option.WithEndpoint(endpoint))
+	}
+	if universeDomain != "" {
+		// Propagate the resolved universe domain explicitly so both
+		// transport endpoint templating and credential validation see it even
+		// on auth library versions where transport ignores the env var.
+		clientDefaultOpts = append(clientDefaultOpts, option.WithUniverseDomain(universeDomain))
 	}
 
 	if enableDirectPathXds, _ := strconv.ParseBool(os.Getenv("GOOGLE_SPANNER_ENABLE_DIRECT_ACCESS")); enableDirectPathXds {

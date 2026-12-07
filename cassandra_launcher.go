@@ -70,7 +70,13 @@ func main() {
 	spannerEndpoint := flag.String(
 		"endpoint",
 		"",
-		"The Spanner service endpoint (optional). Default to Cloud Spanner endpoint: spanner.googleapis.com:443",
+		"The Spanner service endpoint (optional). Defaults to spanner.<universe_domain>:443 (spanner.googleapis.com:443 in the default universe).",
+	)
+
+	universeDomain := flag.String(
+		"universe-domain",
+		"",
+		"The Cloud universe domain (optional). Falls back to GOOGLE_CLOUD_UNIVERSE_DOMAIN and then googleapis.com.",
 	)
 
 	usePlainText := flag.Bool(
@@ -140,6 +146,7 @@ func main() {
 		LogLevel:          *logLevel,
 		MaxCommitDelay:    *maxCommitDelay,
 		SpannerEndpoint:   *spannerEndpoint,
+		UniverseDomain:    *universeDomain,
 		UsePlainText:      *usePlainText,
 		ExperimentalHost:  *experimentalHost,
 		InstanceType:      spanner.InstanceType(strings.ToUpper(*instanceType)),

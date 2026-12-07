@@ -36,8 +36,13 @@ var proxyMap = make(
 
 // Options represents the configuration for a virtual Spanner cluster.
 type Options struct {
-	// Optional Spanner service endpoint. Defaults to spanner.googleapis.com:443
+	// Optional Spanner service endpoint. When empty, defaults to
+	// spanner.<universe_domain>:443 (spanner.googleapis.com:443 in the default
+	// universe).
 	SpannerEndpoint string
+	// Optional Cloud universe domain (e.g., "googleapis.com"). When empty, falls
+	// back to GOOGLE_CLOUD_UNIVERSE_DOMAIN and then "googleapis.com".
+	UniverseDomain string
 	// Optional Endpoint to start TCP server. Defaults to localhost:9042
 	TCPEndpoint string
 	// Required database uri to connect to.
@@ -113,6 +118,7 @@ func NewCluster(
 		adapter.Options{
 			DatabaseUri:              opts.DatabaseUri,
 			SpannerEndpoint:          opts.SpannerEndpoint,
+			UniverseDomain:           opts.UniverseDomain,
 			TCPEndpoint:              opts.TCPEndpoint,
 			Protocol:                 &cassandraProtocol{},
 			NumGrpcChannels:          opts.NumGrpcChannels,

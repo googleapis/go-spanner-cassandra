@@ -82,6 +82,8 @@ For Go applications already using the `gocql` library, integrating the Spanner C
       opts := &spanner.Options{
           // Required: Specify the Spanner database URI
           DatabaseUri: "projects/your_gcp_project/instances/your_spanner_instance/databases/your_spanner_database",
+          // Optional: Target a custom Cloud universe domain (alternatively set GOOGLE_CLOUD_UNIVERSE_DOMAIN)
+          // GoogleApiOpts: []option.ClientOption{option.WithUniverseDomain("universe.example.com")},
           // Optional: Specify TLS certificates for the proxy listener
           ProxyTLSCertFile: "/path/to/cert.pem",
           ProxyTLSKeyFile:  "/path/to/key.pem",
@@ -207,6 +209,18 @@ The following list contains the most frequently used startup options for Spanner
 -proxyTLSKeyFile <ProxyTLSKeyFile>
   * Optional string server key file path for proxy TLS connection.
   * Must be specified together with -proxyTLSCertFile.
+
+-endpoint <SpannerEndpoint>
+  * Optional Spanner service endpoint override.
+  * Default: spanner.<universe_domain>:443 (spanner.googleapis.com:443 in the default universe).
+  * When using the Go API, option.WithEndpoint in GoogleApiOpts takes precedence over SpannerEndpoint. Credentials are still validated against the configured universe domain rather than inferred from the endpoint host.
+  * On googleapis.com without -endpoint, standard Google Cloud auto-mTLS applies; set GOOGLE_API_USE_MTLS_ENDPOINT=never or GOOGLE_API_USE_CLIENT_CERTIFICATE=false to disable it.
+
+-universe-domain <UniverseDomain>
+  * Optional Cloud universe domain (for example, universe.example.com).
+  * Passed to the client via option.WithUniverseDomain.
+  * Falls back to GOOGLE_CLOUD_UNIVERSE_DOMAIN and then googleapis.com.
+  * Google Cloud mTLS environment settings are only supported on googleapis.com and return an error for custom universe domains (except OMNI instances with an explicit -endpoint).
 ```
 
 ## Supported Cassandra Versions

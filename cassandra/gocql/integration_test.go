@@ -72,8 +72,8 @@ func TestMain(m *testing.M) {
 	flag.StringVar(
 		&spannerEndpoint,
 		"spanner-endpoint",
-		"spanner.googleapis.com:443",
-		"Specify the spanner endpoint, default to spanner.googleapis.com:443",
+		"",
+		"Specify the Spanner endpoint (optional). Defaults to spanner.<universe_domain>:443.",
 	)
 	flag.Parse()
 
@@ -171,8 +171,9 @@ func setupAndRunSpanner(m *testing.M, spannerEndpoint string) int {
 	}
 	databaseUri = fmt.Sprintf("%s/databases/%s", instanceURI, keyspace)
 	var err error
-	clientOpts := []option.ClientOption{
-		option.WithEndpoint(spannerEndpoint),
+	var clientOpts []option.ClientOption
+	if spannerEndpoint != "" {
+		clientOpts = append(clientOpts, option.WithEndpoint(spannerEndpoint))
 	}
 	if instanceType == adapter.Omni {
 		clientOpts = append(clientOpts, option.WithoutAuthentication())

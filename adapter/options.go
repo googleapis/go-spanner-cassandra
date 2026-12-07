@@ -22,7 +22,11 @@ import "google.golang.org/api/option"
 type Options struct {
 	// Spanner database uri to connect to.
 	DatabaseUri string
-	// Optional Spanner service endpoint. Defaults to spanner.googleapis.com:443
+	// Optional Spanner service endpoint. When empty, defaults to
+	// spanner.<universe_domain>:443 (spanner.googleapis.com:443 in the default
+	// universe). An option.WithEndpoint passed in GoogleApiOpts takes
+	// precedence over this field. Credentials are still validated against the
+	// configured universe domain rather than inferred from this endpoint.
 	SpannerEndpoint string
 	// Protocol type (ie: cassandra).
 	Protocol Protocol
@@ -35,7 +39,12 @@ type Options struct {
 	DisableAdaptMessageRetry bool
 	// The maximum delay in milliseconds. Default is 0 (disabled).
 	MaxCommitDelay int
-	// Optional google api opts. Default to empty.
+	// Optional Google API client options (for example,
+	// option.WithUniverseDomain to target a custom Cloud universe domain).
+	// Google Cloud mTLS environment settings are only supported on
+	// googleapis.com and return an error for custom universe domains, except
+	// when InstanceType is OMNI (or ExperimentalHost is true) with an explicit
+	// SpannerEndpoint. Defaults to empty.
 	GoogleApiOpts []option.ClientOption
 	// Optional boolean indicate whether to use plain-text connection.
 	// Defaults to false.

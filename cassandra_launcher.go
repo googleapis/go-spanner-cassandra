@@ -35,6 +35,7 @@ import (
 	spanner "github.com/googleapis/go-spanner-cassandra/cassandra/gocql"
 	"github.com/googleapis/go-spanner-cassandra/logger"
 	"go.uber.org/zap"
+	"google.golang.org/api/option"
 )
 
 func main() {
@@ -70,7 +71,13 @@ func main() {
 	spannerEndpoint := flag.String(
 		"endpoint",
 		"",
-		"The Spanner service endpoint (optional). Default to Cloud Spanner endpoint: spanner.googleapis.com:443",
+		"The Spanner service endpoint (optional). Defaults to spanner.<universe_domain>:443 (spanner.googleapis.com:443 in the default universe).",
+	)
+
+	universeDomain := flag.String(
+		"universe-domain",
+		"",
+		"The Cloud universe domain (optional). Falls back to GOOGLE_CLOUD_UNIVERSE_DOMAIN and then googleapis.com.",
 	)
 
 	usePlainText := flag.Bool(
@@ -148,6 +155,9 @@ func main() {
 		ClientKey:         *clientKey,
 		ProxyTLSCertFile:  *proxyTLSCertFile,
 		ProxyTLSKeyFile:   *proxyTLSKeyFile,
+	}
+	if *universeDomain != "" {
+		opts.GoogleApiOpts = append(opts.GoogleApiOpts, option.WithUniverseDomain(*universeDomain))
 	}
 
 	cluster := spanner.NewCluster(opts)

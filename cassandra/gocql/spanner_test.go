@@ -20,15 +20,21 @@ limitations under the License.
 package spanner
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 
+	"cloud.google.com/go/spanner/adapter/apiv1/adapterpb"
 	"github.com/googleapis/go-spanner-cassandra/adapter"
 
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // sample command to run all unit tests
@@ -424,6 +430,132 @@ func TestNewClusterPanicsOnInvalidLogLevel(t *testing.T) {
 				)
 			} else {
 				require.NotPanics(t, callNewCluster, "NewCluster should not panic with valid log level")
+			}
+		})
+	}
+}
+
+func clearClusterRoutingEnv(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+	t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+	t.Setenv("GOOGLE_API_USE_MTLS", "")
+	t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+	t.Setenv("EXPERIMENTAL_GOOGLE_API_USE_S2A", "")
+	t.Setenv("GOOGLE_SPANNER_ENABLE_DIRECT_ACCESS", "")
+}
+
+func TestNewClusterUniverseDomainRouting(t *testing.T) {
+	t.Cleanup(adapter.ResetGrpcFuncs())
+
+	var capturedTarget string
+	adapter.CreateSessionGrpc = func(
+		_ context.Context,
+		_ *adapterpb.CreateSessionRequest,
+		cl *adapter.AdapterClient,
+	) (*adapterpb.Session, error) {
+		capturedTarget = adapter.AdapterClientTarget(cl)
+		return &adapterpb.Session{Name: "test-session"}, nil
+	}
+
+	tests := []struct {
+		name              string
+		envUniverseDomain string
+		spannerEndpoint   string
+		extraAPIOpts      []option.ClientOption
+		wantTarget        string
+		wantPanicSubstr   string
+	}{
+		{
+			name:       "default universe",
+			wantTarget: "spanner.googleapis.com:443",
+		},
+		{
+			name:              "custom universe from environment variable",
+			envUniverseDomain: "universe.example.com",
+			wantTarget:        "spanner.universe.example.com:443",
+		},
+		{
+			name: "custom universe from WithUniverseDomain",
+			extraAPIOpts: []option.ClientOption{
+				option.WithUniverseDomain("universe.example.com"),
+			},
+			wantTarget: "spanner.universe.example.com:443",
+		},
+		{
+			name:            "explicit spanner endpoint",
+			spannerEndpoint: "custom.example.com:443",
+			wantTarget:      "custom.example.com:443",
+		},
+		{
+			name:            "blank spanner endpoint panics with descriptive error",
+			spannerEndpoint: "   ",
+			wantPanicSubstr: "SpannerEndpoint",
+		},
+		{
+			name:              "empty WithUniverseDomain falls back to environment variable",
+			envUniverseDomain: "universe.example.com",
+			extraAPIOpts: []option.ClientOption{
+				option.WithUniverseDomain(""),
+			},
+			wantTarget: "spanner.universe.example.com:443",
+		},
+		{
+			name: "blank WithUniverseDomain panics with descriptive error",
+			extraAPIOpts: []option.ClientOption{
+				option.WithUniverseDomain("   "),
+			},
+			wantPanicSubstr: "invalid universe domain",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clearClusterRoutingEnv(t)
+			t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", test.envUniverseDomain)
+
+			capturedTarget = ""
+			apiOpts := append(
+				[]option.ClientOption{
+					option.WithoutAuthentication(),
+					option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+				},
+				test.extraAPIOpts...,
+			)
+			opts := &Options{
+				DatabaseUri:     "projects/test/instances/test/databases/test",
+				TCPEndpoint:     "127.0.0.1:0",
+				SpannerEndpoint: test.spannerEndpoint,
+				GoogleApiOpts:   apiOpts,
+			}
+
+			if test.wantPanicSubstr != "" {
+				var recovered any
+				func() {
+					defer func() {
+						recovered = recover()
+					}()
+					cluster := NewCluster(opts)
+					teardownCluster(t, cluster)
+				}()
+				if recovered == nil {
+					t.Fatalf("NewCluster() expected panic containing %q, got nil", test.wantPanicSubstr)
+				}
+				gotPanic := fmt.Sprint(recovered)
+				if !strings.Contains(gotPanic, test.wantPanicSubstr) {
+					t.Fatalf("panic mismatch:\n Want substring: %q\n            Got: %q", test.wantPanicSubstr, gotPanic)
+				}
+				return
+			}
+
+			cluster := NewCluster(opts)
+			t.Cleanup(func() {
+				teardownCluster(t, cluster)
+			})
+			w, g := test.wantTarget, capturedTarget
+			if w != g {
+				t.Fatalf("NewCluster() dial target mismatch:\n Want: %v\n  Got: %v", w, g)
 			}
 		})
 	}

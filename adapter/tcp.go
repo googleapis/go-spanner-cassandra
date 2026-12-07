@@ -37,6 +37,7 @@ type TCPProxy struct {
 	client           *AdapterClient
 	nextConnectionID int
 	globalState      *globalState
+	acceptDone       chan struct{}
 }
 
 // NewTCPProxy returns a new Spanner Adapter proxy.
@@ -109,7 +110,9 @@ func NewTCPProxy(opts Options) (*TCPProxy, error) {
 	)
 
 	// Start accept loop.
+	proxy.acceptDone = make(chan struct{})
 	go func() {
+		defer close(proxy.acceptDone)
 		for {
 			// Wait for a connection.
 			conn, err := proxy.listener.Accept()
@@ -159,7 +162,8 @@ func (proxy *TCPProxy) Addr() net.Addr {
 	return proxy.listener.Addr()
 }
 
-// Close closes the proxy.
+// Close closes the proxy listener and waits for the accept loop to exit.
 func (proxy *TCPProxy) Close() {
 	proxy.listener.Close()
+	<-proxy.acceptDone
 }

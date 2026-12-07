@@ -79,6 +79,12 @@ func ResetGrpcFuncs() func() {
 	}
 }
 
+// AdapterClientTarget returns the dial target of the client's gRPC connection.
+// Intended for unit tests.
+func AdapterClientTarget(cl *AdapterClient) string {
+	return cl.gapicClient.Connection().Target()
+}
+
 func MockCreateSessionGrpc(mock_session_names ...string) {
 	CreateSessionGrpc = func(ctx context.Context, req *adapterpb.CreateSessionRequest, cl *AdapterClient) (*adapterpb.Session, error) {
 		sessionName := "default-test-session" // Default value

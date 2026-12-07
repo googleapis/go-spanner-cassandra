@@ -21,12 +21,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"math"
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	vkit "cloud.google.com/go/spanner/adapter/apiv1"
 	"cloud.google.com/go/spanner/adapter/apiv1/adapterpb"
@@ -45,8 +46,13 @@ import (
 )
 
 const (
-	// defaultSpannerEndpoint is the default spanner APIs grpc endpoint.
-	defaultSpannerEndpoint = "spanner.googleapis.com:443"
+	spannerServiceName    = "spanner"
+	defaultUniverseDomain = "googleapis.com"
+	useMTLSEndpointEnvVar = "GOOGLE_API_USE_MTLS_ENDPOINT"
+	legacyUseMTLSEnvVar   = "GOOGLE_API_USE_MTLS"
+	useClientCertEnvVar   = "GOOGLE_API_USE_CLIENT_CERTIFICATE"
+	useS2AEnvVar          = "EXPERIMENTAL_GOOGLE_API_USE_S2A"
+	maxDNSNameLength      = 253
 	// current version
 	version = "0.7.5" // x-release-please-version
 	// resourcePrefixHeader is the name of the metadata header used to indicate
@@ -77,6 +83,11 @@ var (
 	}
 	validDBPattern = regexp.MustCompile(
 		"^projects/(?P<project>[^/]+)/instances/(?P<instance>[^/]+)/databases/(?P<database>[^/]+)$",
+	)
+	// Enforces RFC 1123 ASCII hostname labels so userinfo, ports, paths,
+	// queries, or fragments cannot be injected into spanner.<universe_domain>:443.
+	validUniverseDomainPattern = regexp.MustCompile(
+		`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`,
 	)
 )
 
@@ -153,23 +164,6 @@ func newAdapterClient(
 	return cl, nil
 }
 
-// TODO: Export a generated client opts function from
-// google-cloud-go/spanner/adapter rather than manually constructing here
-func generatedGRPCClientOptions() []option.ClientOption {
-	return []option.ClientOption{
-		internaloption.WithDefaultEndpoint("spanner.googleapis.com:443"),
-		internaloption.WithDefaultEndpointTemplate("spanner.UNIVERSE_DOMAIN:443"),
-		internaloption.WithDefaultMTLSEndpoint("spanner.mtls.googleapis.com:443"),
-		internaloption.WithDefaultUniverseDomain("googleapis.com"),
-		internaloption.WithDefaultAudience("https://spanner.googleapis.com/"),
-		internaloption.WithDefaultScopes(vkit.DefaultAuthScopes()...),
-		internaloption.EnableJwtWithScope(),
-		internaloption.EnableNewAuthLibrary(),
-		option.WithGRPCDialOption(grpc.WithDefaultCallOptions(
-			grpc.MaxCallRecvMsgSize(math.MaxInt32))),
-	}
-}
-
 // createSpannerOmniCredentials is only supported for connecting to Spanner
 // Omni. It reads the provided CA certificate file and optionally the client
 // certificate and key files to set up TLS or mutual TLS credentials, and
@@ -208,55 +202,131 @@ func createSpannerOmniCredentials(caCertFile, clientCertificateFile, clientCerti
 	return option.WithGRPCDialOption(grpc.WithTransportCredentials(creds)), nil
 }
 
-// Combines the default options from the generated client, the default options
-// of the hand-written client and the user options to one list of options.
-// Precedence: user provided GoogleApiOpts > clientDefaultOpts >
-// generatedDefaultOpts
+func isEnvBoolEnabled(name string) bool {
+	enabled, err := strconv.ParseBool(os.Getenv(name))
+	return err == nil && enabled
+}
+
+func containsWhitespace(value string) bool {
+	return strings.IndexFunc(value, unicode.IsSpace) != -1
+}
+
+// validateUniverseDomain enforces RFC 1123 hostname syntax and ensures the
+// resulting "spanner.<domain>" host fits within the 253-character DNS limit.
+func validateUniverseDomain(domain string) error {
+	if len(spannerServiceName)+1+len(domain) > maxDNSNameLength || !validUniverseDomainPattern.MatchString(domain) {
+		return fmt.Errorf("invalid universe domain %q", domain)
+	}
+	return nil
+}
+
+// validateNonDefaultUniverseMTLS rejects Google Cloud mTLS environment settings
+// when targeting a universe other than googleapis.com.
+func validateNonDefaultUniverseMTLS() error {
+	mtlsMode := os.Getenv(useMTLSEndpointEnvVar)
+	if mtlsMode == "" {
+		mtlsMode = os.Getenv(legacyUseMTLSEnvVar)
+	}
+	if strings.EqualFold(mtlsMode, "always") {
+		return fmt.Errorf("mTLS is not supported in any universe other than %s", defaultUniverseDomain)
+	}
+	if isEnvBoolEnabled(useClientCertEnvVar) {
+		return fmt.Errorf(
+			"mTLS is not supported in any universe other than %s: unset %s or set it to false",
+			defaultUniverseDomain,
+			useClientCertEnvVar,
+		)
+	}
+	if isEnvBoolEnabled(useS2AEnvVar) {
+		return fmt.Errorf(
+			"mTLS via S2A is not supported in any universe other than %s: unset %s or set it to false",
+			defaultUniverseDomain,
+			useS2AEnvVar,
+		)
+	}
+	return nil
+}
+
+// getAllClientOpts validates endpoint whitespace, universe-domain syntax, and
+// non-default universe mTLS settings and returns a new option slice for
+// vkit.NewClient (which prepends its own generated defaults). Precedence:
+// opts.GoogleApiOpts > adapter defaults (including opts.SpannerEndpoint) >
+// generated defaults.
 func getAllClientOpts(
 	opts Options,
 ) ([]option.ClientOption, error) {
-	if opts.SpannerEndpoint == "" {
-		opts.SpannerEndpoint = defaultSpannerEndpoint
+	for i, opt := range opts.GoogleApiOpts {
+		if opt == nil {
+			return nil, fmt.Errorf("GoogleApiOpts[%d] must not be nil", i)
+		}
+	}
+	if opts.SpannerEndpoint != "" && containsWhitespace(opts.SpannerEndpoint) {
+		return nil, fmt.Errorf("SpannerEndpoint %q must not contain whitespace", opts.SpannerEndpoint)
+	}
+	optResolver, err := internaloption.NewUnsafeResolver(opts.GoogleApiOpts...)
+	if err != nil {
+		return nil, err
+	}
+	universeDomain := optResolver.ResolvedUniverseDomain()
+	if err := validateUniverseDomain(universeDomain); err != nil {
+		return nil, err
+	}
+	if universeDomain != defaultUniverseDomain && !(opts.InstanceType == Omni && opts.SpannerEndpoint != "") {
+		// Keep all Cloud non-default universe configurations strict (even when
+		// SpannerEndpoint is set): GOOGLE_API_USE_CLIENT_CERTIFICATE rewrites
+		// the OAuth token URL to oauth2.mtls.googleapis.com, and rejecting the
+		// remaining mTLS flags upfront avoids surprises if SpannerEndpoint is
+		// later cleared.
+		if err := validateNonDefaultUniverseMTLS(); err != nil {
+			return nil, err
+		}
 	}
 
-	generatedDefaultOpts := generatedGRPCClientOptions()
-	clientDefaultOpts := []option.ClientOption{
-		option.WithEndpoint(opts.SpannerEndpoint),
+	clientOpts := make([]option.ClientOption, 0, len(opts.GoogleApiOpts)+11)
+	clientOpts = append(
+		clientOpts,
 		option.WithGRPCConnectionPool(opts.NumGrpcChannels),
-		option.WithUserAgent(
-			fmt.Sprintf("go-spanner-cassandra/v%s", version),
-		),
-		option.WithGRPCConnectionPool(opts.NumGrpcChannels),
+		option.WithUserAgent(fmt.Sprintf("go-spanner-cassandra/v%s", version)),
 		internaloption.AllowNonDefaultServiceAccount(true),
+	)
+	if opts.SpannerEndpoint != "" {
+		clientOpts = append(clientOpts, option.WithEndpoint(opts.SpannerEndpoint))
 	}
-
-	if enableDirectPathXds, _ := strconv.ParseBool(os.Getenv("GOOGLE_SPANNER_ENABLE_DIRECT_ACCESS")); enableDirectPathXds {
-		clientDefaultOpts = append(
-			clientDefaultOpts,
+	if universeDomain != defaultUniverseDomain {
+		// Clear the generated googleapis.com mTLS endpoint so
+		// cloud.google.com/go/auth transport resolution (including S2A) never
+		// routes a non-default universe to spanner.mtls.googleapis.com:443.
+		clientOpts = append(clientOpts, internaloption.WithDefaultMTLSEndpoint(""))
+	}
+	if universeDomain == defaultUniverseDomain && isEnvBoolEnabled("GOOGLE_SPANNER_ENABLE_DIRECT_ACCESS") {
+		clientOpts = append(
+			clientOpts,
 			internaloption.EnableDirectPath(true),
 			internaloption.EnableDirectPathXds(),
 		)
 	}
 	if opts.InstanceType == Omni {
-		clientDefaultOpts = append(clientDefaultOpts, option.WithoutAuthentication())
+		clientOpts = append(clientOpts, option.WithoutAuthentication())
 		credOpts, err := createSpannerOmniCredentials(opts.CaCertificate, opts.ClientCertificate, opts.ClientKey)
 		if err != nil {
 			return nil, err
 		}
 		if credOpts != nil {
-			clientDefaultOpts = append(clientDefaultOpts, credOpts)
+			clientOpts = append(clientOpts, credOpts)
 		}
 	}
 	if opts.UsePlainText {
-		clientDefaultOpts = append(
-			clientDefaultOpts,
+		clientOpts = append(
+			clientOpts,
 			option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
 		)
 	}
 
-	allDefaultOpts := append(generatedDefaultOpts, clientDefaultOpts...)
-
-	return append(allDefaultOpts, opts.GoogleApiOpts...), nil
+	clientOpts = append(clientOpts, opts.GoogleApiOpts...)
+	// Pin the validated universe domain so vkit.NewClient cannot re-read a
+	// changed GOOGLE_CLOUD_UNIVERSE_DOMAIN value (including when a trailing
+	// option.WithUniverseDomain("") is present).
+	return append(clientOpts, option.WithUniverseDomain(universeDomain)), nil
 }
 
 func (cl *AdapterClient) getMetadata() metadata.MD {

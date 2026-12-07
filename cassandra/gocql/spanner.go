@@ -36,7 +36,11 @@ var proxyMap = make(
 
 // Options represents the configuration for a virtual Spanner cluster.
 type Options struct {
-	// Optional Spanner service endpoint. Defaults to spanner.googleapis.com:443
+	// Optional Spanner service endpoint. When empty, defaults to
+	// spanner.<universe_domain>:443 (spanner.googleapis.com:443 in the default
+	// universe). An option.WithEndpoint passed in GoogleApiOpts takes
+	// precedence over this field. Credentials are still validated against the
+	// configured universe domain rather than inferred from this endpoint.
 	SpannerEndpoint string
 	// Optional Endpoint to start TCP server. Defaults to localhost:9042
 	TCPEndpoint string
@@ -51,7 +55,12 @@ type Options struct {
 	MaxCommitDelay int
 	// Optional log level. Defaults to info.
 	LogLevel string
-	// Optional google api opts. Default to empty.
+	// Optional Google API client options (for example,
+	// option.WithUniverseDomain to target a custom Cloud universe domain).
+	// Google Cloud mTLS environment settings are only supported on
+	// googleapis.com and fail client initialization for custom universe
+	// domains, except when InstanceType is OMNI (or ExperimentalHost is true)
+	// with an explicit SpannerEndpoint. Defaults to empty.
 	GoogleApiOpts []option.ClientOption
 	// Optional boolean indicate whether to use plain-text connection.
 	// Defaults to false.

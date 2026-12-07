@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 
 	"github.com/datastax/go-cassandra-native-protocol/frame"
 	"github.com/googleapis/go-spanner-cassandra/logger"
@@ -37,11 +38,17 @@ type TCPProxy struct {
 	client           *AdapterClient
 	nextConnectionID int
 	globalState      *globalState
-	acceptDone       chan struct{}
+
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	mu        sync.Mutex
+	closed    bool
+	conns     map[net.Conn]struct{}
+	wg        sync.WaitGroup
 }
 
 // NewTCPProxy returns a new Spanner Adapter proxy.
-func NewTCPProxy(opts Options) (*TCPProxy, error) {
+func NewTCPProxy(opts Options) (proxy *TCPProxy, retErr error) {
 	ctx := context.Background()
 	if opts.Protocol == nil {
 		return nil, fmt.Errorf("nil protocol adapter provided to spanner TCPProxy")
@@ -55,12 +62,37 @@ func NewTCPProxy(opts Options) (*TCPProxy, error) {
 	if opts.InstanceType == Omni && !strings.Contains(opts.DatabaseUri, "/") {
 		opts.DatabaseUri = "projects/default/instances/default/databases/" + opts.DatabaseUri
 	}
+	if (opts.ProxyTLSCertFile != "") != (opts.ProxyTLSKeyFile != "") {
+		return nil, fmt.Errorf("both ProxyTLSCertFile and ProxyTLSKeyFile must be specified for TLS support")
+	}
+	var tlsConfig *tls.Config
+	if opts.ProxyTLSCertFile != "" {
+		cert, err := tls.LoadX509KeyPair(opts.ProxyTLSCertFile, opts.ProxyTLSKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load proxy TLS key pair: %w", err)
+		}
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
 
 	// Create spanner adapter client.
 	cl, err := newAdapterClient(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
+	started := false
+	defer func() {
+		if started {
+			return
+		}
+		if proxy != nil && proxy.listener != nil {
+			if closeErr := proxy.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) && retErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("failed to close proxy listener: %w", closeErr))
+			}
+		}
+		if closeErr := cl.close(); closeErr != nil && retErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("failed to close adapter client: %w", closeErr))
+		}
+	}()
 
 	// Create initial session
 	err = cl.createSession(ctx, opts)
@@ -75,25 +107,18 @@ func NewTCPProxy(opts Options) (*TCPProxy, error) {
 	}
 
 	// Create TCP proxy.
-	proxy := &TCPProxy{
+	proxy = &TCPProxy{
 		opts:        opts,
 		client:      cl,
 		globalState: globalState,
+		conns:       make(map[net.Conn]struct{}),
 	}
 
 	// Start local listener.
 	if opts.TCPEndpoint == "" {
 		opts.TCPEndpoint = "localhost:9042"
 	}
-	if (opts.ProxyTLSCertFile != "") != (opts.ProxyTLSKeyFile != "") {
-		return nil, fmt.Errorf("both ProxyTLSCertFile and ProxyTLSKeyFile must be specified for TLS support")
-	}
-	if opts.ProxyTLSCertFile != "" && opts.ProxyTLSKeyFile != "" {
-		cert, err := tls.LoadX509KeyPair(opts.ProxyTLSCertFile, opts.ProxyTLSKeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load proxy TLS key pair: %w", err)
-		}
-		tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
+	if tlsConfig != nil {
 		proxy.listener, err = tls.Listen("tcp", opts.TCPEndpoint, tlsConfig)
 	} else {
 		proxy.listener, err = net.Listen("tcp", opts.TCPEndpoint)
@@ -109,21 +134,30 @@ func NewTCPProxy(opts Options) (*TCPProxy, error) {
 		zap.String("tcp_port", proxy.listener.Addr().String()),
 	)
 
+	proxyCtx, cancel := context.WithCancel(ctx)
+	proxy.cancel = cancel
+
 	// Start accept loop.
-	proxy.acceptDone = make(chan struct{})
+	proxy.wg.Add(1)
 	go func() {
-		defer close(proxy.acceptDone)
+		defer proxy.wg.Done()
 		for {
 			// Wait for a connection.
 			conn, err := proxy.listener.Accept()
 
 			if err != nil {
-				if errors.Is(err, net.ErrClosed) {
+				if errors.Is(err, net.ErrClosed) || proxyCtx.Err() != nil {
 					break
 				} else {
 					logger.Error("Spanner proxy failed to accept connection", zap.Error(err))
 					break
 				}
+			}
+			if !proxy.trackConnection(conn) {
+				if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+					logger.Debug("Error closing connection accepted during proxy shutdown", zap.Error(closeErr))
+				}
+				break
 			}
 			logger.Debug(
 				"Spanner proxy received a connection, assigning ID",
@@ -147,14 +181,36 @@ func NewTCPProxy(opts Options) (*TCPProxy, error) {
 				rawCodec:    frame.NewRawCodec(),
 			}
 
-			go dc.handleConnection(ctx)
+			go func() {
+				defer proxy.untrackConnection(conn)
+				dc.handleConnection(proxyCtx)
+			}()
 			proxy.nextConnectionID++
 		}
 
 		logger.Debug("Spanner proxy accept loop exited")
 	}()
 
+	started = true
 	return proxy, nil
+}
+
+func (proxy *TCPProxy) trackConnection(conn net.Conn) bool {
+	proxy.mu.Lock()
+	defer proxy.mu.Unlock()
+	if proxy.closed {
+		return false
+	}
+	proxy.conns[conn] = struct{}{}
+	proxy.wg.Add(1)
+	return true
+}
+
+func (proxy *TCPProxy) untrackConnection(conn net.Conn) {
+	proxy.mu.Lock()
+	delete(proxy.conns, conn)
+	proxy.mu.Unlock()
+	proxy.wg.Done()
 }
 
 // Addr returns the address of the proxy.
@@ -162,8 +218,40 @@ func (proxy *TCPProxy) Addr() net.Addr {
 	return proxy.listener.Addr()
 }
 
-// Close closes the proxy listener and waits for the accept loop to exit.
+// Close stops accepting new connections, cancels in-flight requests, closes
+// active client connections, waits for proxy goroutines to exit, and closes
+// the underlying Spanner adapter client.
 func (proxy *TCPProxy) Close() {
-	proxy.listener.Close()
-	<-proxy.acceptDone
+	if proxy == nil {
+		return
+	}
+	proxy.closeOnce.Do(func() {
+		// Cancel in-flight Spanner RPCs and retry sleeps.
+		proxy.cancel()
+
+		// Prevent newly accepted connections from being registered, then release
+		// the mutex before closing sockets.
+		proxy.mu.Lock()
+		proxy.closed = true
+		activeConns := proxy.conns
+		proxy.conns = nil
+		proxy.mu.Unlock()
+
+		if err := proxy.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			logger.Error("Error closing Spanner proxy listener", zap.Error(err))
+		}
+		for conn := range activeConns {
+			if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				logger.Debug("Error closing active proxy connection", zap.Error(err))
+			}
+		}
+
+		// Wait until the accept loop and all connection handlers exit before
+		// closing the underlying gRPC connection pool.
+		proxy.wg.Wait()
+
+		if err := proxy.client.close(); err != nil {
+			logger.Error("Error closing Spanner adapter client", zap.Error(err))
+		}
+	})
 }

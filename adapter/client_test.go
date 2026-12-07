@@ -54,6 +54,10 @@ import (
 )
 
 func TestGetOrRefreshSession(t *testing.T) {
+	origRefreshInterval := SessionRefreshTimeInterval
+	t.Cleanup(func() {
+		SessionRefreshTimeInterval = origRefreshInterval
+	})
 	t.Cleanup(ResetGrpcFuncs())
 	MockCreateSessionGrpc("refreshed-session")
 	ctx := context.Background()
@@ -92,6 +96,9 @@ func TestGetOrRefreshSession(t *testing.T) {
 				GoogleApiOpts: SkipAuthOpts,
 			})
 			assert.NoError(t, err)
+			t.Cleanup(func() {
+				assert.NoError(t, cl.close())
+			})
 			cl.session = tt.initialSession
 			gotSession, err := cl.getOrRefreshSession(ctx)
 			assert.NoError(t, err)

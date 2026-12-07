@@ -54,11 +54,17 @@ func setupCluster(
 	}
 
 	cluster := NewCluster(opts)
+	t.Cleanup(func() {
+		teardownCluster(t, cluster)
+	})
 
 	// Assert that the underneath initial OPTIONS, STARTUP, QUERY and
 	// REGISTER messages are successful.
 	session, err := cluster.CreateSession()
 	assert.Nil(t, err, fmt.Sprintf("Create session failed: %v", err))
+	if session != nil {
+		t.Cleanup(session.Close)
+	}
 	return cluster, session
 }
 
@@ -99,7 +105,6 @@ func TestNewCluster(t *testing.T) {
 			addr := proxy.Addr().(*net.TCPAddr)
 			assert.Equal(t, cluster.Hosts, []string{addr.IP.String()})
 			assert.Equal(t, cluster.Port, addr.Port)
-			teardownCluster(t, cluster)
 		})
 	}
 }
@@ -133,7 +138,6 @@ func TestSelectQuery(t *testing.T) {
 			assert.Nil(t, err, fmt.Sprintf("Query select message failed failed: %v",
 				err))
 			assert.Equal(t, "test_val", val)
-			teardownCluster(t, cluster)
 		})
 	}
 }
@@ -165,7 +169,6 @@ func TestDML(t *testing.T) {
 				err,
 				fmt.Sprintf("Query dml message failed failed: %v", err),
 			)
-			teardownCluster(t, cluster)
 		})
 	}
 }
@@ -204,7 +207,6 @@ func TestBasicBatch(t *testing.T) {
 			})
 			err := session.ExecuteBatch(b)
 			assert.Nil(t, err, fmt.Sprintf("Batch message failed failed: %v", err))
-			teardownCluster(t, cluster)
 		})
 	}
 }

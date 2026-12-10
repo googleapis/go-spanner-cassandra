@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.7](https://github.com/googleapis/go-spanner-cassandra/compare/v0.7.6...v0.7.7) (2026-12-10)
+
+
+### Bug Fixes
+
+* close Spanner client and active connections on proxy shutdown ([ad2ad12](https://github.com/googleapis/go-spanner-cassandra/commit/ad2ad12bea610b2d37c11eac884b105c5ddf05e2))
+
 ## [0.7.6](https://github.com/googleapis/go-spanner-cassandra/compare/v0.7.5...v0.7.6) (2026-12-07)
 
 

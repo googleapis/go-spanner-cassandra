@@ -393,3 +393,10 @@ func (cl *AdapterClient) getOrRefreshSession(
 	}
 	return currentSession, nil
 }
+
+func (cl *AdapterClient) close() error {
+	if cl == nil || cl.gapicClient == nil {
+		return nil
+	}
+	return cl.gapicClient.Close()
+}

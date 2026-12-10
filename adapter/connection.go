@@ -159,14 +159,20 @@ func (dc *driverConnection) handleConnection(ctx context.Context) {
 			"Exiting recv loop",
 			zap.Int("connection id", dc.connectionID),
 		)
-		dc.driverConn.Close()
+		if err := dc.driverConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			logger.Debug(
+				"Error closing driver connection",
+				zap.Int("connectionID", dc.connectionID),
+				zap.Error(err),
+			)
+		}
 	}()
 	for {
 		payload, header, err := dc.constructPayload()
 		if err != nil {
-			// Only EOF error is expected if the peer closes the connection
-			// gracefully.
-			if !errors.Is(err, io.EOF) {
+			// EOF is expected when the peer closes cleanly, and net.ErrClosed or a
+			// cancelled context is expected when the proxy is shutting down.
+			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && ctx.Err() == nil {
 				logger.Error("Error constructing AdaptMessagePayload ",
 					zap.Int("connectionID", dc.connectionID),
 					zap.Error(err))
@@ -193,6 +199,11 @@ func (dc *driverConnection) handleConnection(ctx context.Context) {
 
 		session, err := dc.adapterClient.getOrRefreshSession(ctx)
 		if err != nil {
+			// Exit without logging or writing a ServerError once TCPProxy.Close
+			// cancels the proxy context and closes driverConn.
+			if ctx.Err() != nil {
+				break
+			}
 			logger.Error("Error getting or refreshing session ",
 				zap.Int("connectionID", dc.connectionID),
 				zap.Error(err))
@@ -228,6 +239,11 @@ func (dc *driverConnection) handleConnection(ctx context.Context) {
 		var pbCli adapterpb.Adapter_AdaptMessageClient
 		pbCli, err = dc.executor.submit(ctx, req, isDML(&req.frame))
 		if err != nil {
+			// Exit without logging or writing a ServerError once TCPProxy.Close
+			// cancels the proxy context and closes driverConn.
+			if ctx.Err() != nil {
+				break
+			}
 			logger.Error("Error sending AdaptMessageRequest to server",
 				zap.Int("connectionID", int(dc.connectionID)),
 				zap.Error(err),
@@ -243,6 +259,11 @@ func (dc *driverConnection) handleConnection(ctx context.Context) {
 		}
 		// Read grpc response and write back to local tcp connection.
 		if err = dc.writeGrpcResponseToTcp(pbCli); err != nil {
+			// Exit without logging or writing a ServerError once TCPProxy.Close
+			// cancels the proxy context and closes driverConn.
+			if ctx.Err() != nil {
+				break
+			}
 			logger.Error("Error writing grpc response back to tcp",
 				zap.Int("connectionID", int(dc.connectionID)),
 				zap.Error(err),

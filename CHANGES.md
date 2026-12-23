@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.8](https://github.com/googleapis/go-spanner-cassandra/compare/v0.7.7...v0.7.8) (2026-12-23)
+
+
+### Bug Fixes
+
+* upgrade golang.org/x/net to v0.65.0 ([#112](https://github.com/googleapis/go-spanner-cassandra/issues/112)) ([5c1cc51](https://github.com/googleapis/go-spanner-cassandra/commit/5c1cc51acdeecf540936765dcf44dd75ee361d25))
+
 ## [0.7.7](https://github.com/googleapis/go-spanner-cassandra/compare/v0.7.6...v0.7.7) (2026-12-10)
 
 

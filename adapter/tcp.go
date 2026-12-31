@@ -24,6 +24,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/datastax/go-cassandra-native-protocol/frame"
 	"github.com/googleapis/go-spanner-cassandra/logger"
@@ -148,10 +149,14 @@ func NewTCPProxy(opts Options) (proxy *TCPProxy, retErr error) {
 			if err != nil {
 				if errors.Is(err, net.ErrClosed) || proxyCtx.Err() != nil {
 					break
-				} else {
-					logger.Error("Spanner proxy failed to accept connection", zap.Error(err))
-					break
 				}
+				logger.Error("Spanner proxy failed to accept connection", zap.Error(err))
+				select {
+				case <-proxyCtx.Done():
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				continue
 			}
 			if !proxy.trackConnection(conn) {
 				if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {

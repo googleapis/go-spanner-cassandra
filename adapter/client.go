@@ -334,6 +334,8 @@ func (cl *AdapterClient) getMetadata() metadata.MD {
 }
 
 func (cl *AdapterClient) getSession() session {
+	cl.mu.RLock()
+	defer cl.mu.RUnlock()
 	return cl.session
 }
 

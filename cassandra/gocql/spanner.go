@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gocql/gocql"
@@ -30,8 +31,11 @@ import (
 )
 
 // Map from cluster config to local proxies.
-var proxyMap = make(
-	map[*gocql.ClusterConfig]*adapter.TCPProxy,
+var (
+	proxyMapMu sync.Mutex
+	proxyMap   = make(
+		map[*gocql.ClusterConfig]*adapter.TCPProxy,
+	)
 )
 
 // Options represents the configuration for a virtual Spanner cluster.
@@ -165,7 +169,9 @@ func NewCluster(
 	cfg.ConnectTimeout = 60 * time.Second
 
 	// Record the mapping between the cluster and the proxy.
+	proxyMapMu.Lock()
 	proxyMap[cfg] = proxy
+	proxyMapMu.Unlock()
 
 	return cfg
 }
@@ -174,12 +180,14 @@ func NewCluster(
 func CloseCluster(
 	cfg *gocql.ClusterConfig,
 ) {
-	if proxy, ok := proxyMap[cfg]; ok {
+	proxyMapMu.Lock()
+	proxy, ok := proxyMap[cfg]
+	if ok {
+		delete(proxyMap, cfg)
+	}
+	proxyMapMu.Unlock()
+	if ok {
 		proxy.Close()
-		delete(
-			proxyMap,
-			cfg,
-		)
 	}
 }
 
